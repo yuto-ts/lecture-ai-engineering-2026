@@ -13,6 +13,7 @@
 """
 
 import argparse
+import json
 
 from mcp.server.mcpserver import MCPServer
 
@@ -28,6 +29,42 @@ server = MCPServer(
 server.tool()(tools.search_glossary)
 
 # TODO(宿題・基礎): get_lecture_summary も公開しよう
+
+# 宿題・実装: 用語集から、指定した回の確認クイズを作るツール
+MAX_QUESTIONS = 5
+
+
+@server.tool()
+def make_quiz(lecture: int, num_questions: int = 3) -> str:
+    """指定した回（1始まりの整数）で扱う用語から、確認クイズ（問題と解答）を作る。
+
+    「第2回のクイズを作って」のように、復習用の問題を求められたときに使う。
+    num_questions は問題数（1〜5、省略時は3）。
+    """
+    glossary = tools.load_glossary()
+    available = sorted({e["lecture"] for e in glossary})
+    if lecture not in available:
+        return (
+            f"第{lecture}回のクイズは作れません。用語集に第{lecture}回の用語がありません。"
+            f"クイズを作れる回: {', '.join(f'第{n}回' for n in available)}。"
+            "この中から回を選んで、もう一度呼んでください。"
+        )
+    if not 1 <= num_questions <= MAX_QUESTIONS:
+        return (
+            f"問題数 {num_questions} は範囲外です。"
+            f"num_questions には 1〜{MAX_QUESTIONS} の整数を指定してください。"
+        )
+    terms = [e for e in glossary if e["lecture"] == lecture][:num_questions]
+    return json.dumps(
+        {
+            "lecture": lecture,
+            "quiz": [
+                {"question": f"「{e['term']}」とは何ですか？", "answer": e["definition"]}
+                for e in terms
+            ],
+        },
+        ensure_ascii=False,
+    )
 
 
 def main() -> None:

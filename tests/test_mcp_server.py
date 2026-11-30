@@ -89,3 +89,40 @@ def test_config_mistakes_are_reported_in_words(tmp_path, text, expected):
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match=expected):
         read_config(path)
+
+
+# --- 宿題・実装: make_quiz -------------------------------------------------
+
+QUIZ_TOOL = "glossary_make_quiz"
+
+
+def test_make_quiz_is_exposed(tmp_path):
+    model = TestModel(call_tools=[])
+    build_mcp_agent(_glossary_only_config(tmp_path)).run_sync("ツール一覧", model=model)
+    offered = {t.name for t in model.last_model_request_parameters.function_tools}
+    assert QUIZ_TOOL in offered
+
+
+def test_make_quiz_returns_questions():
+    from app.mcp_server import make_quiz
+
+    quiz = json.loads(make_quiz(2, 2))
+    assert quiz["lecture"] == 2
+    assert len(quiz["quiz"]) == 2
+    assert all(q["question"] and q["answer"] for q in quiz["quiz"])
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ((99,), "第99回のクイズは作れません"),
+        ((5,), "第5回のクイズは作れません"),  # 用語集に第5回の用語はない
+        ((0,), "クイズを作れる回: 第1回"),
+        ((2, 0), "1〜5 の整数を指定"),
+        ((2, 6), "問題数 6 は範囲外"),
+    ],
+)
+def test_make_quiz_out_of_range_is_explained(args, expected):
+    from app.mcp_server import make_quiz
+
+    assert expected in make_quiz(*args)
