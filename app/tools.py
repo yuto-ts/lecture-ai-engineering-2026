@@ -5,12 +5,15 @@
 """
 
 import json
+import random
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 
 from app.config import api_error_message
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+LEARNING_LOG_DIR = DATA_DIR.parent / "learning_log"  # .gitignore 済み（個人の記録は共有しない）
 MAX_RESULTS = 3
 
 
@@ -79,6 +82,40 @@ def get_lecture_summary(lecture: int) -> str:
         available = sorted(p.stem for p in (DATA_DIR / "lectures").glob("*.md"))
         return f"第{lecture}回の要点はまだありません。用意されている回: {', '.join(available)}"
     return path.read_text(encoding="utf-8")
+
+
+def make_quiz(lecture: int) -> str:
+    """指定した回（1始まりの整数）の用語から、確認問題を1問作り、問題と答えを返す。
+
+    「第2回の確認問題を出して」のように、復習用の問題やクイズを求められたときに使う。
+    """
+    terms = [e for e in load_glossary() if e["lecture"] == lecture]
+    if not terms:
+        available = sorted({e["lecture"] for e in load_glossary()})
+        return f"用語集に第{lecture}回の用語はありません。問題を作れる回: {', '.join(map(str, available))}"
+    entry = random.choice(terms)
+    return json.dumps(
+        {"question": f"「{entry['term']}」の意味は？", "answer": entry["definition"]},
+        ensure_ascii=False,
+    )
+
+
+def save_learning_log(topic: str, note: str) -> str:
+    """学習の記録を learning_log/ フォルダに保存する。
+
+    「今日学んだことを記録して」のように、利用者が記録や保存を頼んだときだけ使う。
+    topic には学んだ話題を短く、note には学んだ内容の要約を入れる。
+    """
+    topic, note = " ".join(topic.split()), note.strip()
+    if not topic or not note:
+        return "保存していません。topic と note の両方を入れてください。"
+    # ファイル名は日付だけで決める。モデルが作った文字列をパスに使うと、フォルダの外に書かれるおそれがある
+    now = datetime.now()
+    path = LEARNING_LOG_DIR / f"{now:%Y-%m-%d}.md"
+    path.parent.mkdir(exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(f"## {now:%H:%M} {topic}\n\n{note}\n\n")
+    return f"learning_log/{path.name} に保存しました。"
 
 
 def search_materials(query: str) -> str:
