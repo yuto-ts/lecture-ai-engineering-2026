@@ -3,6 +3,7 @@
 使い方:
     uv run python -m app.agent "LoRAとQLoRAの違いは？"
     uv run python -m app.agent --trace "LoRAとQLoRAの違いは？"   # ツール呼び出しを表示
+    uv run python -m app.agent --trace "LoRAについて学んだことを記録して"  # 第3回 宿題: 保存の前に確認する
     uv run python -m app.agent --graph --trace "LoRAとQLoRAの違いは？"  # 検索からグラフをたどって回答
     uv run python -m app.agent --neighbors --trace "LoRAとQLoRAの違いは？"  # 第5回 宿題: 前後ページも付けて検索
     uv run python -m app.agent --tree --trace "LoRAとQLoRAの違いは？"  # 目次をたどって回答
@@ -22,7 +23,7 @@ from pathlib import Path
 from contextlib import nullcontext
 from time import perf_counter
 
-from pydantic_ai import Agent, Tool
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, Tool, ToolDenied
 from pydantic_ai.exceptions import ModelHTTPError
 from fastmcp import Client
 from pydantic_ai.mcp import MCPToolset, StdioTransport
@@ -79,10 +80,11 @@ FULL_CONTEXT_PROMPT = "<資料>\n{materials}\n</資料>\n\n質問: {question}"
 
 
 # モデルは実行時に渡す（テストではAPIを呼ばない TestModel に差し替えるため）
-agent = Agent(instructions=INSTRUCTIONS)
+# 承認が必要なツールが呼ばれると、文字列の代わりに DeferredToolRequests が返る
+agent = Agent(instructions=INSTRUCTIONS, output_type=[str, DeferredToolRequests])
 agent.tool_plain(tools.search_materials)
-
-# TODO(第3回 演習): tools.py に make_quiz を作り、ここで登録しよう
+agent.tool_plain(tools.make_quiz)
+agent.tool_plain(tools.save_learning_log, requires_approval=True)  # 第3回 宿題: 保存の前に確認する
 
 # 第5回: 使う MCP サーバーの設定ファイル。Claude Desktop や Cursor と同じ "mcpServers" 形式
 MCP_CONFIG = Path(__file__).resolve().parent / "mcp_servers.json"
@@ -118,6 +120,36 @@ def build_mcp_agent(config_path: Path = MCP_CONFIG) -> Agent:
 
 def build_model() -> GoogleModel:
     return GoogleModel(MODEL, provider=GoogleProvider(api_key=get_api_key()))
+
+
+def ask_approvals(requests: DeferredToolRequests) -> DeferredToolResults:
+    """承認待ちのツール呼び出しを1つずつ見せて、実行してよいかを利用者に聞く。y 以外は断ったとみなす。"""
+    results = DeferredToolResults()
+    for call in requests.approvals:
+        print(f"\n[確認] {call.tool_name} を実行しようとしています")
+        for name, value in call.args_as_dict().items():
+            print(f"  {name}: {value}")
+        try:
+            approved = input("実行してよいですか？ [y/N]: ").strip().lower() in ("y", "yes")
+        except EOFError:  # 入力を受け取れない環境では実行しない
+            approved = False
+        results.approvals[call.tool_call_id] = approved or ToolDenied(
+            "利用者が断ったため、実行していません。同じ呼び出しを繰り返さず、実行しなかったことを伝えてください。"
+        )
+    return results
+
+
+def run_with_approval(target: Agent, question: str, model):
+    """質問に答える。承認待ちで止まったら、利用者の答えを渡して続きから再開する。"""
+    result = target.run_sync(question, model=model)
+    while isinstance(result.output, DeferredToolRequests):
+        result = target.run_sync(
+            message_history=result.all_messages(),
+            deferred_tool_results=ask_approvals(result.output),
+            model=model,
+            usage=result.usage,  # 止まる前の分もトークン数に含める
+        )
+    return result
 
 
 def print_tools(target: Agent) -> None:
@@ -229,7 +261,7 @@ def main() -> None:
                     instructions=FULL_CONTEXT_INSTRUCTIONS, prompt_template=FULL_CONTEXT_PROMPT,
                 )
             else:
-                result = target.run_sync(args.question, model=build_model())
+                result = run_with_approval(target, args.question, build_model())
         except ModelHTTPError as e:
             print(api_error_message(e.status_code, str(e.body)[:200]))
             raise SystemExit(1)
